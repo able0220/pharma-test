@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>에이블 제약 연구 · 진행자</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="pharma.css">
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+  <style>
+    .lobby { display: grid; grid-template-columns: 240px 1fr; gap: 24px; align-items: center; }
+    .qr svg { width: 100%; height: auto; }
+    .code { font-size: 60px; font-weight: 900; letter-spacing: 8px; color: #e53935; }
+    .url { font-size: 17px; font-weight: 700; word-break: break-all; }
+    .bigtime { font-size: 44px; font-weight: 900; color: #00695c; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div id="modeBanner" class="mode-banner" hidden>⚠ 테스트 모드: Firebase 설정이 비어 있어 같은 브라우저 탭끼리만 연결됩니다.</div>
+
+  <section id="setup" hidden>
+    <h1>💊 에이블 제약 연구 · 방 만들기</h1>
+    <p class="sub">팀별로 환자를 진료해 작용기 카드를 모으고, 모은 카드로 상황에 맞는 약을 설계합니다.</p>
+    <div class="field" style="max-width:240px"><label>팀 수</label><input id="cfgTeams" type="number" min="2" max="12" value="6"></div>
+    <button class="big" id="createBtn">방 만들기</button>
+    <div class="panel" id="resumeBox" hidden><b>진행 중이던 방:</b> <span id="resumeCode"></span> <button class="light" id="resumeBtn" style="margin-left:8px">이어서 진행</button></div>
+  </section>
+
+  <section id="game" hidden>
+    <div class="hero">
+      <h1>💊 에이블 제약 연구</h1>
+      <div class="row"><span class="stage" id="stage"></span><span class="muted">방 <b id="roomCode2"></b></span><button class="ghost" id="newRoomBtn">새 방</button></div>
+    </div>
+
+    <div id="vLobby" hidden>
+      <div class="lobby">
+        <div class="qr" id="qr"></div>
+        <div>
+          <p class="sub" style="margin-bottom:6px">태블릿으로 QR 접속 → 팀 번호 선택 → 팀 이름 입력</p>
+          <div class="url" id="joinUrl"></div>
+          <div class="code" id="roomCode"></div>
+        </div>
+      </div>
+      <div class="panel"><h2>참가 팀</h2><div class="teams-online" id="lobbyTeams"></div></div>
+      <div class="panel"><h2>🃏 모아야 할 작용기 카드 8장</h2><div class="deck" id="lobbyDeck"></div></div>
+      <div class="controls" id="lobbyCtl"></div>
+    </div>
+
+    <div id="vCollect" hidden>
+      <div class="row" style="justify-content:space-between">
+        <div><b>1단계 · 카드 수집</b> <span class="muted">— 태블릿에서 환자 방 8곳을 진료하고 카드를 모읍니다</span></div>
+        <div class="bigtime" id="elapsed">0:00</div>
+      </div>
+      <table class="board" id="board"></table>
+      <div class="controls" id="collectCtl"></div>
+    </div>
+
+    <div id="vDesign" hidden>
+      <div class="casewrap">
+        <div><img class="caseimg" id="caseImg" alt=""></div>
+        <div>
+          <div class="note" id="caseNote"></div>
+          <div class="status" id="qStatus" style="margin-top:12px"></div>
+          <div class="subs" id="subs"></div>
+          <div class="controls" id="designCtl"></div>
+        </div>
+      </div>
+      <div id="reveal" hidden>
+        <div class="panel"><h2>💡 정답</h2><div class="deck" id="ansDeck"></div>
+          <div class="keys" id="ansKeys"></div><div class="muted" id="ansExtra"></div>
+          <div style="margin-top:8px">💊 <b>실제 약:</b> <span id="ansDrugs"></span></div></div>
+        <div class="panel"><h2>팀별 결과 <span class="muted" style="font-size:14px;font-weight:600">정답 +2 · 보너스 +1 · 틀린 카드 −1</span></h2><table class="res" id="resTbl"></table></div>
+      </div>
+    </div>
+
+    <div id="vFinal" hidden>
+      <div class="status done" id="champ"></div>
+    </div>
+
+    <div class="panel" id="scorePanel" hidden><h2>🏆 누적 점수</h2><table id="scoreTbl"></table></div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import { initDB, MODE } from './db.js';
+import { CARDS, C, cardImg, MISSIONS, CASES, SCORE, grade, maxScore, totals, arr } from './content.js';
+
+const $ = (id) => document.getElementById(id);
+const DB = await initDB();
+if (MODE === 'local') $('modeBanner').hidden = false;
+
+let room = new URLSearchParams(location.search).get('room');
+let S = null, online = {}, unsubs = [];
+const base = () => `rooms/p${room}`;
+const studentUrl = () => new URL(`./?room=${room}`, location.href).href;
+function toast(m, k = '') { const t = $('toast'); t.textContent = m; t.className = 'toast show ' + k; clearTimeout(toast.h); toast.h = setTimeout(() => (t.className = 'toast'), 2400); }
+const tname = (k) => (S.teams[k] && S.teams[k].name) || `${k.slice(1)}팀`;
+const keys = () => Array.from({ length: S.config.teams }, (_, i) => 't' + (i + 1));
+function btn(label, fn, cls = '') { const b = document.createElement('button'); b.textContent = label; b.className = cls; b.onclick = fn; return b; }
+const setLive = (patch) => DB.update(Object.fromEntries(Object.entries(patch).map(([k, v]) => [`${base()}/live/${k}`, v])));
+
+// ───────── 방 ─────────
+function showSetup() {
+  $('setup').hidden = false; $('game').hidden = true;
+  const last = localStorage.getItem('pharma-host-room');
+  if (last) { $('resumeBox').hidden = false; $('resumeCode').textContent = last; }
+}
+$('resumeBtn').onclick = () => go(localStorage.getItem('pharma-host-room'));
+$('createBtn').onclick = async () => {
+  const teams = Math.min(12, Math.max(2, parseInt($('cfgTeams').value, 10) || 6));
+  $('createBtn').disabled = true;
+  let code;
+  for (let i = 0; i < 20; i++) { code = String(Math.floor(1000 + Math.random() * 9000)); if (!(await DB.get(`rooms/p${code}/config`))) break; }
+  await DB.set(`rooms/p${code}`, { config: { teams, createdAt: Date.now() }, live: { phase: 'lobby' } });
+  $('createBtn').disabled = false; go(code);
+};
+$('newRoomBtn').onclick = () => {
+  if (S && S.live.phase !== 'final' && !confirm('새 방을 만들까요? (지금 방은 남아 있어 "이어서 진행" 가능)')) return;
+  localStorage.removeItem('pharma-host-room'); history.replaceState(null, '', location.pathname);
+  unsubs.forEach((u) => u && u()); unsubs = []; room = null; S = null; showSetup(); $('resumeBox').hidden = true;
+};
+function go(code) {
+  room = code; localStorage.setItem('pharma-host-room', code); history.replaceState(null, '', `?room=${code}`);
+  unsubs.forEach((u) => u && u()); unsubs = [];
+  unsubs.push(DB.on(base(), (v) => {
+    if (!v || !v.config) { toast('방을 찾을 수 없습니다', 'err'); localStorage.removeItem('pharma-host-room'); showSetup(); return; }
+    S = { config: v.config, teams: v.teams || {}, cards: v.cards || {}, miss: v.miss || {}, live: v.live || { phase: 'lobby' }, subs: v.subs || {}, revealed: v.revealed || {} };
+    online = {}; for (const [k, p] of Object.entries(v.presence || {})) online[k] = Object.keys(p || {}).length;
+    render();
+  }));
+  $('setup').hidden = true; $('game').hidden = false;
+  $('roomCode').textContent = code; $('roomCode2').textContent = code; $('joinUrl').textContent = studentUrl();
+  try { const q = qrcode(0, 'M'); q.addData(studentUrl()); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize: 8, margin: 2, scalable: true }); } catch {}
+}
+
+// ───────── 진행 ─────────
+const startCollect = () => setLive({ phase: 'collect', collectOpen: true, collectStart: DB.now() });
+async function endCollect() {
+  const short = keys().filter((k) => Object.keys(S.cards[k] || {}).length < CARDS.length).length;
+  if (short && !confirm(`카드 8장을 다 모으지 못한 팀이 ${short}팀 있습니다. 수집을 마감하고 제약 설계로 넘어갈까요?\n(못 모은 카드는 문제에서 쓸 수 없습니다)`)) return;
+  await setLive({ phase: 'design', collectOpen: false, collectEnd: DB.now(), q: 0, qs: 'show' });
+}
+async function giveAll() {
+  if (!confirm('모든 팀에게 카드 8장을 모두 지급할까요? (시간이 부족할 때)')) return;
+  const up = {};
+  keys().forEach((k) => CARDS.forEach((c) => { if (!(S.cards[k] || {})[c.id]) up[`${base()}/cards/${k}/${c.id}`] = DB.now(); }));
+  await DB.update(up); toast('모든 팀에 8장 지급 완료', 'ok');
+}
+const goQ = (q) => setLive({ q, qs: 'show' });
+async function reveal() {
+  await DB.update({ [`${base()}/live/qs`]: 'reveal', [`${base()}/revealed/q${S.live.q}`]: true });
+}
+
+// ───────── 화면 ─────────
+function deckHtml(ids, opt = {}) {
+  return ids.map((id) => `<div class="cimg ${opt.off && opt.off(id) ? 'off' : ''}"><img src="${cardImg(id)}" alt="${C[id].name}">${opt.badge ? opt.badge(id) : ''}<div class="cap">${C[id].code} ${C[id].name}</div></div>`).join('');
+}
+const fmt = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+function render() {
+  if (!S) return;
+  const L = S.live;
+  ['vLobby', 'vCollect', 'vDesign', 'vFinal'].forEach((id) => ($(id).hidden = true));
+  $('stage').textContent = { lobby: '대기실', collect: '1단계 · 카드 수집', design: `2단계 · 제약 설계 ${(L.q || 0) + 1}/${CASES.length}`, final: '최종 결과' }[L.phase] || '';
+  $('scorePanel').hidden = !(L.phase === 'design' || L.phase === 'final');
+  if (!$('scorePanel').hidden) scoreTable();
+
+  if (L.phase === 'lobby') {
+    $('vLobby').hidden = false;
+    $('lobbyTeams').innerHTML = keys().map((k) => `<span class="tdot ${S.teams[k] && S.teams[k].name ? 'on' : ''}">${tname(k)}${online[k] ? ` · 📱${online[k]}` : ''}</span>`).join('');
+    $('lobbyDeck').innerHTML = deckHtml(CARDS.map((c) => c.id));
+    const c = $('lobbyCtl'); c.innerHTML = ''; c.appendChild(btn('🔍 카드 수집 시작', startCollect, 'big'));
+    return;
+  }
+
+  if (L.phase === 'collect') {
+    $('vCollect').hidden = false;
+    const done = keys().map((k) => { const v = Object.values(S.cards[k] || {}); return { k, n: v.length, at: v.length >= CARDS.length ? Math.max(...v) : Infinity }; })
+      .filter((x) => x.at !== Infinity).sort((a, b) => a.at - b.at).map((x) => x.k);
+    $('board').innerHTML = `<tr><th>팀</th><th>모은 카드</th><th>장수</th><th>오답</th><th>완료</th></tr>` + keys().map((k) => {
+      const have = S.cards[k] || {}, wrong = Object.values(S.miss[k] || {}).reduce((s, m) => s + (m.wrong || 0), 0);
+      const rank = done.indexOf(k);
+      return `<tr><td><b>${tname(k)}</b>${online[k] ? ` <span class="muted">📱${online[k]}</span>` : ''}</td>
+        <td><div class="mini">${CARDS.map((c) => `<span class="${have[c.id] ? '' : 'off'}" style="background-image:url(${cardImg(c.id)})" title="${c.name}"></span>`).join('')}</div></td>
+        <td><b>${Object.keys(have).length}</b> / ${CARDS.length}</td><td>${wrong}</td>
+        <td class="medal">${rank >= 0 ? ['🥇', '🥈', '🥉'][rank] || `${rank + 1}등` : ''}${rank >= 0 ? ` <span style="font-size:14px">${fmt(S.cards[k] && Math.max(...Object.values(S.cards[k])) - L.collectStart)}</span>` : ''}</td></tr>`;
+    }).join('');
+    const c = $('collectCtl'); c.innerHTML = '';
+    c.appendChild(btn('⏹ 수집 마감 → 제약 설계 시작', endCollect, 'big'));
+    c.appendChild(btn('🎁 모든 팀에 8장 지급', giveAll, 'ghost'));
+    c.appendChild(btn('◀ 대기실로', () => setLive({ phase: 'lobby', collectOpen: false }), 'ghost'));
+    tick(); return;
+  }
+
+  if (L.phase === 'design') {
+    $('vDesign').hidden = false;
+    const qi = L.q || 0, cs = CASES[qi], sub = S.subs['q' + qi] || {};
+    $('caseImg').src = cs.img;
+    $('caseNote').innerHTML = `<div class="muted" style="font-size:16px;font-weight:800">문제 ${qi + 1} / ${CASES.length}</div><b>${cs.title}</b><div>증상: <b style="font-size:20px">${cs.symptom}</b></div><div>특이사항: <b style="font-size:20px">${cs.note}</b></div>`;
+    const st = $('qStatus'), nSub = keys().filter((k) => sub[k]).length;
+    st.className = 'status ' + { show: 'wait', open: 'bidding', closed: 'closed', reveal: 'done' }[L.qs];
+    st.textContent = { show: '상황을 읽어 주세요', open: `카드 제출 중 · ${nSub}/${keys().length}팀 제출`, closed: `제출 마감 · ${nSub}/${keys().length}팀 제출`, reveal: '정답 공개' }[L.qs];
+    $('subs').innerHTML = L.qs === 'show' ? '' : keys().map((k) => `<span class="tdot ${sub[k] ? 'on' : ''}">${tname(k)} ${sub[k] ? `✔ ${arr(sub[k].cards).length}장` : '…'}</span>`).join('');
+    const c = $('designCtl'); c.innerHTML = '';
+    if (L.qs === 'show') c.appendChild(btn('📝 카드 제출 받기', () => setLive({ qs: 'open' }), 'big'));
+    if (L.qs === 'open') c.appendChild(btn('⏹ 제출 마감', () => setLive({ qs: 'closed' }), 'big'));
+    if (L.qs === 'closed') { c.appendChild(btn('🔓 정답 공개', reveal, 'big')); c.appendChild(btn('↺ 다시 제출 받기', () => setLive({ qs: 'open' }), 'ghost')); }
+    if (L.qs === 'reveal') c.appendChild(qi + 1 < CASES.length ? btn('다음 문제 ▶', () => goQ(qi + 1), 'big') : btn('🏁 최종 결과', () => setLive({ phase: 'final' }), 'big'));
+    if (qi > 0) c.appendChild(btn('◀ 이전 문제', () => setLive({ q: qi - 1, qs: S.revealed['q' + (qi - 1)] ? 'reveal' : 'show' }), 'ghost'));
+
+    $('reveal').hidden = L.qs !== 'reveal';
+    if (L.qs === 'reveal') {
+      const ansIds = [...cs.req, ...cs.bonus, ...cs.oneOf.flat()];
+      $('ansDeck').innerHTML = deckHtml(ansIds, { badge: (id) => cs.req.includes(id) ? '<span class="badge req">정답</span>' : `<span class="badge bonus">${cs.oneOf.some((g) => g.includes(id)) ? '보너스(택1)' : '보너스'}</span>` });
+      $('ansKeys').innerHTML = cs.keys.map((x) => `<span>${x}</span>`).join('');
+      $('ansExtra').textContent = cs.extra ? '※ ' + cs.extra : '';
+      $('ansDrugs').textContent = cs.drugs.join(' · ');
+      $('resTbl').innerHTML = `<tr><th>팀</th><th>제출한 카드</th><th>빠뜨린 정답</th><th>점수 (최대 ${maxScore(cs)})</th></tr>` + keys().map((k) => {
+        const picked = arr(sub[k] && sub[k].cards), g = grade(cs, picked);
+        const chips = picked.length ? picked.map((id) => `<span class="chipc ${g.marks[id]}">${C[id].code} ${C[id].name}</span>`).join('') : '<span class="muted">미제출</span>';
+        return `<tr><td class="n">${tname(k)}${g.perfect ? ' 🎯' : ''}</td><td>${chips}</td><td>${g.missing.map((id) => `<span class="chipc miss">${C[id].code} ${C[id].name}</span>`).join('') || '<span class="pos">없음</span>'}</td><td class="n" style="font-size:24px">${g.score > 0 ? '+' : ''}${g.score}</td></tr>`;
+      }).join('');
+    }
+    return;
+  }
+
+  if (L.phase === 'final') {
+    $('vFinal').hidden = false;
+    const t = totals(S);
+    $('champ').innerHTML = `🏆 1위: ${tname(t[0].k)} (${t[0].score}점)`;
+    const c = document.createElement('div'); c.className = 'controls';
+    $('vFinal').querySelector('.controls')?.remove();
+    c.appendChild(btn('◀ 마지막 문제로', () => setLive({ phase: 'design', q: CASES.length - 1, qs: 'reveal' }), 'ghost'));
+    $('vFinal').appendChild(c);
+  }
+}
+function scoreTable() {
+  const t = totals(S), nRev = Object.keys(S.revealed).length;
+  $('scoreTbl').innerHTML = `<tr><th>순위</th><th>팀</th><th>점수</th><th>🎯 완벽 처방</th><th>모은 카드</th></tr>` +
+    t.map((r, i) => `<tr class="${i === 0 && nRev ? 'lead' : ''}"><td>${i + 1}</td><td><b>${tname(r.k)}</b></td><td><b>${r.score}</b></td><td>${r.perfect} / ${nRev}</td><td>${r.cards} / ${CARDS.length}</td></tr>`).join('');
+}
+function tick() {
+  if (S && S.live.phase === 'collect' && S.live.collectStart) $('elapsed').textContent = fmt(DB.now() - S.live.collectStart);
+}
+setInterval(tick, 500);
+
+if (room) go(room); else showSetup();
+</script>
+</body>
+</html>

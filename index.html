@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>에이블 제약 연구 · 팀 태블릿</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="pharma.css">
+  <style>
+    body { padding: 12px; }
+    .container { padding: 18px; max-width: 1000px; }
+    .pick { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+    .pick button { padding: 18px 8px; border-radius: 18px; font-size: 20px; }
+    .pick button small { display: block; font-size: 14px; opacity: .85; }
+    .amount { font-size: 30px; font-weight: 800; text-align: center; }
+    .bigbtn { width: 100%; font-size: 22px; padding: 16px; margin-top: 12px; }
+  </style>
+</head>
+<body>
+<div class="container">
+  <div id="modeBanner" class="mode-banner" hidden>⚠ 테스트 모드</div>
+
+  <section id="sRoom" hidden>
+    <h1>💊 에이블 제약 연구</h1>
+    <p class="sub">진행자 화면의 4자리 방 코드를 입력하세요.</p>
+    <input id="roomInput" class="amount" inputmode="numeric" maxlength="4" placeholder="방 코드">
+    <button class="big" id="roomBtn" style="width:100%;margin-top:12px">입장</button>
+  </section>
+
+  <section id="sPick" hidden><h2>우리 팀 번호를 고르세요</h2><div class="pick" id="pickBtns"></div></section>
+
+  <section id="sName" hidden>
+    <h2><span id="nameNo"></span>팀 · 연구소 이름을 정하세요</h2>
+    <input id="nameInput" maxlength="14" placeholder="예: 튼튼 제약" style="font-size:24px">
+    <button class="big" id="nameBtn" style="width:100%;margin-top:12px">확인</button>
+    <button class="linkbtn" id="nameBack">← 번호 다시 고르기</button>
+  </section>
+
+  <section id="sGame" hidden>
+    <div class="me">
+      <span class="metag" id="meTag"></span>
+      <span style="font-weight:800">🃏 카드 <span id="myCount">0</span>/8 · 🏆 <span id="myScore">0</span>점</span>
+      <span><span id="conn"></span> <button class="linkbtn" id="leaveBtn">팀 바꾸기</button></span>
+    </div>
+    <div class="status" id="status"></div>
+
+    <!-- 수집: 방 목록 -->
+    <div id="vRooms" hidden><div class="rooms" id="rooms"></div></div>
+
+    <!-- 수집: 진료 -->
+    <div id="vMission" hidden>
+      <button class="linkbtn" id="backRooms">← 진료실 목록</button>
+      <h2 id="mRoom" style="margin-top:6px"></h2>
+      <div class="patient"><div class="ic" id="mIcon"></div><div><div style="font-weight:900;margin-bottom:6px" id="mWho"></div><div class="bubble" id="mSay"></div></div></div>
+      <p class="muted" style="margin-top:12px">🔎 진료실의 물건을 눌러 단서를 찾으세요</p>
+      <div class="hints" id="mHints"></div>
+      <h3>이 환자에게 필요한 작용기는?</h3>
+      <div class="choices" id="mChoices" style="margin-top:8px"></div>
+      <button class="bigbtn" id="mSubmit">💊 처방하기</button>
+      <div class="center" id="mMsg" style="font-weight:800;margin-top:8px;min-height:24px"></div>
+    </div>
+
+    <!-- 설계 -->
+    <div id="vDesign" hidden>
+      <div class="note" id="dNote"></div>
+      <div id="dPick" hidden>
+        <p class="muted" style="margin:12px 0 6px">우리가 모은 카드 중에서 필요한 것을 모두 고르세요 (정답 +2 · 보너스 +1 · 틀린 카드 −1)</p>
+        <div class="deck" id="dDeck"></div>
+        <button class="bigbtn" id="dSubmit">📤 제출하기</button>
+      </div>
+      <div class="panel" id="dMine" hidden></div>
+    </div>
+
+    <div class="panel"><h2>🃏 우리 카드 지갑</h2><div class="deck" id="wallet"></div></div>
+  </section>
+</div>
+<div class="toast" id="toast"></div>
+
+<script type="module">
+import { initDB, MODE, clientId } from './db.js';
+import { CARDS, C, cardImg, MISSIONS, CASES, WRONG_LOCK, grade, maxScore, totals, arr } from './content.js';
+
+const $ = (id) => document.getElementById(id);
+const DB = await initDB();
+if (MODE === 'local') $('modeBanner').hidden = false;
+
+let room = new URLSearchParams(location.search).get('room');
+let team = null, S = null, unsubs = [], stopPresence = null;
+let openMission = null, choice = null, opened = {}, picks = {}, pickQ = null;
+const base = () => `rooms/p${room}`;
+const K = () => 't' + team;
+function toast(m, k = '') { const t = $('toast'); t.textContent = m; t.className = 'toast show ' + k; clearTimeout(toast.h); toast.h = setTimeout(() => (t.className = 'toast'), 2400); }
+function show(id) { ['sRoom', 'sPick', 'sName', 'sGame'].forEach((x) => ($(x).hidden = x !== id)); }
+const tname = (k) => (S && S.teams[k] && S.teams[k].name) || `${k.slice(1)}팀`;
+const mine = () => (S && S.cards[K()]) || {};
+
+// ───────── 입장 ─────────
+$('roomBtn').onclick = async () => {
+  const code = $('roomInput').value.trim();
+  if (!/^\d{4}$/.test(code)) return toast('4자리 숫자를 입력하세요', 'err');
+  if (!(await DB.get(`rooms/p${code}/config`))) return toast('없는 방 코드입니다', 'err');
+  room = code; history.replaceState(null, '', `?room=${code}`); enterRoom();
+};
+async function enterRoom() {
+  const cfg = await DB.get(`${base()}/config`);
+  if (!cfg) { toast('없는 방 코드입니다', 'err'); room = null; show('sRoom'); return; }
+  const saved = parseInt(localStorage.getItem(`pharma-team-${room}`), 10);
+  if (saved >= 1 && saved <= cfg.teams) return startGame(saved);
+  const teams = (await DB.get(`${base()}/teams`)) || {};
+  $('pickBtns').innerHTML = Array.from({ length: cfg.teams }, (_, i) => {
+    const nm = teams['t' + (i + 1)] && teams['t' + (i + 1)].name;
+    return `<button class="${nm ? 'light' : ''}" data-t="${i + 1}">${i + 1}팀<small>${nm || '이름 미정'}</small></button>`;
+  }).join('');
+  $('pickBtns').querySelectorAll('button').forEach((b) => (b.onclick = () => {
+    const n = parseInt(b.dataset.t, 10), nm = teams['t' + n] && teams['t' + n].name;
+    if (nm) { if (!confirm(`"${nm}"(으)로 참가할까요?`)) return; localStorage.setItem(`pharma-team-${room}`, n); return startGame(n); }
+    team = n; $('nameNo').textContent = n; $('nameInput').value = ''; show('sName');
+  }));
+  show('sPick');
+}
+$('nameBack').onclick = () => { team = null; enterRoom(); };
+$('nameInput').addEventListener('keydown', (e) => e.key === 'Enter' && $('nameBtn').click());
+$('nameBtn').onclick = async () => {
+  const nm = $('nameInput').value.trim();
+  if (!nm) return toast('팀 이름을 입력하세요', 'err');
+  await DB.set(`${base()}/teams/t${team}/name`, nm);
+  localStorage.setItem(`pharma-team-${room}`, team); startGame(team);
+};
+$('leaveBtn').onclick = () => {
+  if (!confirm('팀을 바꿀까요? (진행자가 요청한 경우에만)')) return;
+  localStorage.removeItem(`pharma-team-${room}`); unsubs.forEach((u) => u && u()); unsubs = []; if (stopPresence) stopPresence();
+  team = null; S = null; enterRoom();
+};
+
+function startGame(n) {
+  team = n; show('sGame');
+  stopPresence = DB.presence(`${base()}/presence/t${n}/${clientId()}`);
+  DB.onConnection((ok) => ($('conn').textContent = ok ? '🟢' : '🔴'));
+  unsubs.push(DB.on(base(), (v) => {
+    if (!v || !v.config) return;
+    S = { config: v.config, teams: v.teams || {}, cards: v.cards || {}, miss: v.miss || {}, live: v.live || { phase: 'lobby' }, subs: v.subs || {}, revealed: v.revealed || {} };
+    render();
+  }));
+}
+
+// ───────── 수집 미션 ─────────
+const lockLeft = (mid) => { const m = (S.miss[K()] || {})[mid]; return m && m.lock ? Math.max(0, Math.ceil((m.lock - DB.now()) / 1000)) : 0; };
+function openRoom(mid) { openMission = mid; choice = null; render(); window.scrollTo(0, 0); }
+$('backRooms').onclick = () => { openMission = null; render(); };
+$('mSubmit').onclick = async () => {
+  const m = MISSIONS.find((x) => x.id === openMission);
+  if (!m || !choice || lockLeft(m.id) || mine()[m.card] || !S.live.collectOpen) return;
+  $('mSubmit').disabled = true;
+  if (choice === m.card) {
+    await DB.set(`${base()}/cards/${K()}/${m.card}`, DB.now());
+    toast(`🎉 정답! ${C[m.card].name} 카드 획득`, 'ok');
+  } else {
+    const prev = (S.miss[K()] || {})[m.id] || {};
+    await DB.set(`${base()}/miss/${K()}/${m.id}`, { wrong: (prev.wrong || 0) + 1, lock: DB.now() + WRONG_LOCK * 1000 });
+    toast(`❌ 환자 상태가 나아지지 않았어요. ${WRONG_LOCK}초 후 다시 처방하세요`, 'err');
+  }
+  choice = null; render();
+};
+
+// ───────── 설계 제출 ─────────
+$('dSubmit').onclick = async () => {
+  const q = S.live.q, sel = picks[q] || [];
+  if (S.live.qs !== 'open') return toast('지금은 제출할 수 없어요', 'err');
+  if (!sel.length) return toast('카드를 1장 이상 고르세요', 'err');
+  await DB.set(`${base()}/subs/q${q}/${K()}`, { cards: CARDS.map((c) => c.id).filter((id) => sel.includes(id)), at: DB.now() });
+  toast('📤 제출 완료! 마감 전까지는 바꿀 수 있어요', 'ok');
+};
+
+// ───────── 화면 ─────────
+function cardHtml(id, cls = '', badge = '') { return `<div class="cimg ${cls}" data-id="${id}"><img src="${cardImg(id)}" alt="${C[id].name}">${badge}<div class="cap">${C[id].code} ${C[id].name}</div></div>`; }
+
+function render() {
+  if (!S || !team) return;
+  const L = S.live, have = mine(), s = $('status');
+  $('meTag').textContent = tname(K());
+  $('myCount').textContent = Object.keys(have).length;
+  const tot = totals(S); $('myScore').textContent = (tot.find((r) => r.k === K()) || {}).score || 0;
+  $('wallet').innerHTML = CARDS.map((c) => cardHtml(c.id, have[c.id] ? '' : 'off')).join('');
+  ['vRooms', 'vMission', 'vDesign'].forEach((id) => ($(id).hidden = true));
+
+  if (L.phase === 'lobby') { s.className = 'status wait'; s.textContent = '진행자가 시작하기를 기다리는 중… 아래 카드 8장을 미리 살펴보세요'; return; }
+
+  if (L.phase === 'collect') {
+    if (!L.collectOpen) { s.className = 'status closed'; s.textContent = '수집이 마감되었습니다'; return; }
+    const n = Object.keys(have).length;
+    if (!openMission) {
+      s.className = n >= CARDS.length ? 'status done' : 'status bidding';
+      s.textContent = n >= CARDS.length ? '🎉 8장 모두 모았어요! 진행자를 기다려 주세요' : `🔍 진료실을 돌며 카드를 모으세요 (${n}/8)`;
+      $('vRooms').hidden = false;
+      $('rooms').innerHTML = MISSIONS.map((m) => {
+        const done = have[m.card], lk = lockLeft(m.id);
+        return `<div class="room ${done ? 'done' : lk ? 'locked' : ''}" data-m="${m.id}"><div class="ic">${done ? '✅' : m.icon}</div><div class="rn">${m.room}</div><div style="font-size:14px">${m.who}</div><div style="font-size:13px;margin-top:4px">${done ? `${C[m.card].name} 카드 획득` : lk ? `⏳ ${lk}초 후 다시` : '진료 대기'}</div></div>`;
+      }).join('');
+      $('rooms').querySelectorAll('.room').forEach((el) => (el.onclick = () => openRoom(el.dataset.m)));
+      return;
+    }
+    const m = MISSIONS.find((x) => x.id === openMission);
+    $('vMission').hidden = false; s.className = 'status bidding'; s.textContent = `${m.room} 진료 중`;
+    $('mRoom').textContent = m.room; $('mIcon').textContent = m.icon; $('mWho').textContent = m.who; $('mSay').textContent = `"${m.say}"`;
+    const op = opened[m.id] || (opened[m.id] = {});
+    $('mHints').innerHTML = m.hints.map((h, i) => `<div class="hint ${op[i] ? 'open' : ''}" data-i="${i}"><div class="hi">${h.icon}</div><div style="font-weight:800">${h.label}</div>${op[i] ? `<div class="ht">${h.text}</div>` : '<div class="ht muted">눌러서 살펴보기</div>'}</div>`).join('');
+    $('mHints').querySelectorAll('.hint').forEach((el) => (el.onclick = () => { op[el.dataset.i] = true; render(); }));
+    const solved = have[m.card];
+    $('mChoices').innerHTML = CARDS.map((c) => `<div class="choice ${choice === c.id || (solved && c.id === m.card) ? 'sel' : ''}" data-c="${c.id}">${c.code}<br>${c.name}<small>${c.effect}</small></div>`).join('');
+    $('mChoices').querySelectorAll('.choice').forEach((el) => (el.onclick = () => { if (!solved) { choice = el.dataset.c; render(); } }));
+    tickMission(); return;
+  }
+
+  if (L.phase === 'design') {
+    const q = L.q || 0, cs = CASES[q], sub = (S.subs['q' + q] || {})[K()];
+    $('vDesign').hidden = false;
+    $('dNote').innerHTML = `<div class="muted" style="font-size:15px;font-weight:800">문제 ${q + 1} / ${CASES.length}</div><b>${cs.title}</b> · 증상: <b style="font-size:20px">${cs.symptom}</b> · 특이사항: <b style="font-size:20px">${cs.note}</b>`;
+    $('dPick').hidden = L.qs !== 'open';
+    if (L.qs === 'open') {
+      if (pickQ !== q) { pickQ = q; if (!picks[q]) picks[q] = sub ? arr(sub.cards) : []; }
+      const sel = picks[q];
+      $('dDeck').innerHTML = CARDS.map((c) => cardHtml(c.id, have[c.id] ? `pick ${sel.includes(c.id) ? 'sel' : ''}` : 'off', sel.includes(c.id) ? '<span class="badge req">선택</span>' : '')).join('');
+      $('dDeck').querySelectorAll('.cimg.pick').forEach((el) => (el.onclick = () => {
+        const id = el.dataset.id; picks[q] = sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]; render();
+      }));
+      $('dSubmit').textContent = sub ? `📤 다시 제출하기 (지금 ${arr(sub.cards).length}장 제출됨)` : '📤 제출하기';
+    }
+    s.className = 'status ' + { show: 'wait', open: 'bidding', closed: 'closed', reveal: 'done' }[L.qs];
+    s.textContent = { show: '진행자 화면의 상황을 읽어 주세요', open: sub ? '✔ 제출됨 · 마감 전까지 바꿀 수 있어요' : '필요한 카드를 골라 제출하세요', closed: '⏹ 제출 마감 · 정답 공개를 기다리는 중', reveal: '🔓 정답 공개' }[L.qs];
+    const md = $('dMine'); md.hidden = L.qs === 'show' || (L.qs === 'open' && !sub);
+    const picked = arr(sub && sub.cards);
+    if (L.qs === 'reveal') {
+      const g = grade(cs, picked), label = { req: '정답 +2', bonus: '보너스 +1', wrong: '틀림 −1', extra: '0점' };
+      md.innerHTML = `<h2>우리 처방 결과 ${g.perfect ? '🎯 완벽 처방!' : ''} <span style="float:right">${g.score > 0 ? '+' : ''}${g.score}점 <span class="muted" style="font-size:14px">/ 최대 ${maxScore(cs)}</span></span></h2>
+        <div class="deck">${picked.map((id) => cardHtml(id, '', `<span class="badge ${g.marks[id]}">${label[g.marks[id]]}</span>`)).join('') || '<span class="muted">제출하지 않았어요</span>'}</div>
+        ${g.missing.length ? `<h3 style="margin-top:12px">빠뜨린 정답 카드</h3><div class="deck">${g.missing.map((id) => cardHtml(id, have[id] ? '' : 'off', `<span class="badge miss">${have[id] ? '빠뜨림' : '미수집'}</span>`)).join('')}</div>` : ''}
+        <div class="keys" style="margin-top:10px">${cs.keys.map((x) => `<span>${x}</span>`).join('')}</div><div>💊 실제 약: ${cs.drugs.join(' · ')}</div>`;
+    } else if (!md.hidden) {
+      md.innerHTML = `<h2>우리가 제출한 카드</h2><div class="deck">${picked.map((id) => cardHtml(id)).join('') || '<span class="muted">제출하지 않았어요</span>'}</div>`;
+    }
+    return;
+  }
+
+  if (L.phase === 'final') {
+    const t = totals(S), rank = t.findIndex((r) => r.k === K()) + 1, me = t[rank - 1];
+    s.className = 'status done'; s.textContent = `🏁 최종 ${rank}위 · ${me.score}점 · 완벽 처방 ${me.perfect}회${rank === 1 ? ' 🏆' : ''}`;
+  }
+}
+function tickMission() {
+  if (!S || S.live.phase !== 'collect' || !openMission) return;
+  const m = MISSIONS.find((x) => x.id === openMission), lk = lockLeft(m.id), solved = mine()[m.card];
+  $('mSubmit').disabled = !!(solved || lk || !choice);
+  $('mSubmit').textContent = solved ? `✅ ${C[m.card].name} 카드 획득 완료` : lk ? `⏳ ${lk}초 후 다시 처방` : '💊 처방하기';
+  $('mMsg').textContent = solved ? '' : choice ? `선택: ${C[choice].code} ${C[choice].name}` : '카드를 하나 고르세요';
+}
+let lastLock = '';
+setInterval(() => {
+  tickMission();
+  if (S && S.live.phase === 'collect' && !openMission) { // 방 목록의 잠금 초 갱신
+    const sig = MISSIONS.map((m) => lockLeft(m.id)).join(',');
+    if (sig !== lastLock) { lastLock = sig; render(); }
+  }
+}, 500);
+
+if (room) enterRoom(); else show('sRoom');
+</script>
+</body>
+</html>
